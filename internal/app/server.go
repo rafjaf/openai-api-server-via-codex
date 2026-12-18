@@ -220,8 +220,10 @@ func (s *server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Method == http.MethodGet && path == "models":
 		s.models(w, r)
-	case r.Method == http.MethodGet && path == "responses":
-		s.websocketResponse(w, r)
+	case r.Method == http.MethodGet && (path == "responses" || path == "realtime"):
+		s.serveWebSocket(w, r, path)
+	case path == "realtime":
+		methodNotAllowed(w)
 	case r.Method == http.MethodPost && path == "responses":
 		s.createResponse(w, r)
 	case r.Method == http.MethodPost && path == "responses/input_tokens":

@@ -80,6 +80,15 @@ class _FakeCodexHandler(BaseHTTPRequestHandler):
         self._proxy_response()
 
     def do_POST(self) -> None:
+        if self.path.startswith("/backend-api/codex/realtime/calls?"):
+            size = int(self.headers["content-length"])
+            payload = json.loads(self.rfile.read(size))
+            assert payload["session"]["model"] == "gpt-live-1.1-codex"
+            assert payload["session"]["audio"]["output"]["voice"] == "ember"
+            assert self.headers["Authorization"] == "Bearer header.payload.signature"
+            assert self.headers["OpenAI-Alpha"] == "quicksilver=v2"
+            self._json({"error": "access_token=private-upstream-value"}, status=403)
+            return
         if self.path == "/backend-api/codex/responses":
             size = int(self.headers.get("content-length", "0"))
             payload = json.loads(self.rfile.read(size))
@@ -1665,3 +1674,36 @@ async def test_contract_websocket_saturation_recovers_under_load(
                 f"saturation cycle {cycle + 1}/10: 50 rejected, recovery completed",
                 flush=True,
             )
+
+
+async def test_contract_realtime_session(contract_client: AsyncOpenAI) -> None:
+    async with contract_client.realtime.connect(model="gpt-realtime") as conn:
+        created = await conn.recv()
+        assert created.type == "session.created"
+        assert created.session.type == "realtime"
+        assert created.session.model == "gpt-live-1.1-codex"
+        await conn.input_audio_buffer.append(audio="invalid", event_id="evt_invalid")
+        invalid = await conn.recv()
+        assert invalid.type == "error" and invalid.error.event_id == "evt_invalid"
+        await conn.input_audio_buffer.clear()
+        assert (await conn.recv()).type == "input_audio_buffer.cleared"
+        await conn.session.update(
+            session={"type": "realtime", "audio": {"output": {"voice": "ember"}}}
+        )
+        rejected = await conn.recv()
+        assert rejected.type == "error"
+        assert rejected.error.message == "Codex realtime call rejected."
+
+
+def test_contract_realtime_sync(runtime_server: tuple[str, str]) -> None:
+    from openai import OpenAI
+
+    _, base_url = runtime_server
+    with (
+        OpenAI(api_key="contract-server-key", base_url=base_url + "/v1") as client,
+        client.realtime.connect(model="gpt-live-1.1-codex") as conn,
+    ):
+        assert conn.recv().type == "session.created"
+        conn.response.create()
+        error = conn.recv()
+        assert error.type == "error" and error.error.type == "invalid_request_error"

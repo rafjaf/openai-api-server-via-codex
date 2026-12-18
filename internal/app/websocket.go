@@ -26,6 +26,20 @@ func (b *backend) dialWebSocket(ctx context.Context, incoming http.Header, query
 	if err != nil {
 		return nil, "", &backendError{400, "Invalid backend URL."}
 	}
+	return b.dialAuthenticatedSocket(ctx, target.String(), func(cred credentials) http.Header {
+		headers := b.headers(cred, true, incoming.Get("x-client-request-id"))
+		headers.Del("Accept")
+		headers.Del("Content-Type")
+		for _, key := range []string{"OpenAI-Beta", "session_id", "x-client-request-id", "x-codex-turn-state", "x-codex-turn-metadata"} {
+			if value := incoming.Get(key); value != "" {
+				headers.Set(key, value)
+			}
+		}
+		return headers
+	})
+}
+
+func (b *backend) dialAuthenticatedSocket(ctx context.Context, target string, makeHeaders func(credentials) http.Header) (*websocket.Conn, string, error) {
 	cred, err := b.auth.borrow()
 	if err != nil {
 		logAuthFailure("websocket", err)
@@ -37,16 +51,8 @@ func (b *backend) dialWebSocket(ctx context.Context, incoming http.Header, query
 	client.Timeout = 0
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	for attempt := 0; attempt < 2; attempt++ {
-		headers := b.headers(cred, true, incoming.Get("x-client-request-id"))
-		headers.Del("Accept")
-		headers.Del("Content-Type")
-		for _, key := range []string{"OpenAI-Beta", "session_id", "x-client-request-id", "x-codex-turn-state", "x-codex-turn-metadata"} {
-			if value := incoming.Get(key); value != "" {
-				headers.Set(key, value)
-			}
-		}
 		dialCtx, cancel := context.WithTimeout(ctx, b.cfg.Timeout)
-		conn, resp, dialErr := websocket.Dial(dialCtx, target.String(), &websocket.DialOptions{HTTPClient: &client, HTTPHeader: headers})
+		conn, resp, dialErr := websocket.Dial(dialCtx, target, &websocket.DialOptions{HTTPClient: &client, HTTPHeader: makeHeaders(cred)})
 		cancel()
 		if dialErr == nil {
 			return conn, cred.AccessToken, nil
@@ -80,9 +86,9 @@ func (b *backend) dialWebSocket(ctx context.Context, incoming http.Header, query
 	return nil, "", &backendError{502, "Codex WebSocket connection failed."}
 }
 
-func (s *server) websocketResponse(w http.ResponseWriter, r *http.Request) {
+func (s *server) serveWebSocket(w http.ResponseWriter, r *http.Request, path string) {
 	if !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
-		writeError(w, 426, "Use a WebSocket upgrade for GET /v1/responses.", "invalid_request_error", nil, nil)
+		writeError(w, 426, "Use a WebSocket upgrade for GET /v1/"+path+".", "invalid_request_error", nil, nil)
 		return
 	}
 	// Reject cross-origin browser handshakes before opening an upstream socket.
@@ -92,11 +98,6 @@ func (s *server) websocketResponse(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 403, "Cross-origin WebSocket connections are not allowed.", "invalid_request_error", nil, nil)
 			return
 		}
-	}
-	b, ok := s.backend.(websocketBackend)
-	if !ok {
-		writeError(w, 501, "WebSocket backend unavailable.", "api_error", nil, nil)
-		return
 	}
 	s.wsMu.Lock()
 	closing := s.wsClosing
@@ -109,6 +110,15 @@ func (s *server) websocketResponse(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer s.release()
+	if path == "realtime" {
+		s.serveRealtime(w, r)
+		return
+	}
+	b, ok := s.backend.(websocketBackend)
+	if !ok {
+		writeError(w, 501, "WebSocket backend unavailable.", "api_error", nil, nil)
+		return
+	}
 	upstream, token, err := b.dialWebSocket(r.Context(), r.Header, r.URL.RawQuery)
 	if err != nil {
 		writeBackendError(w, err)

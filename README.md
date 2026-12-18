@@ -470,6 +470,8 @@ response = client.responses.create(
 - JSON mode and structured outputs
 - URL and data-URL image input
 - hosted image generation translated through a Codex Responses tool
+- [Realtime voice](docs/realtime.md) with streaming audio and transcripts over
+  the OpenAI SDK WebSocket, backed by native Codex GPT-Live calls
 - audio transcription forwarded to Codex
 - optional incoming API-key authentication
 - bounded request concurrency and in-memory stores
@@ -492,6 +494,7 @@ when it is absent from the upstream catalog returned by `/v1/models`.
 | `GET` | `/healthz` |
 | `GET` | `/v1/models` |
 | `GET` (WebSocket upgrade) | `/v1/responses` |
+| `GET` (WebSocket upgrade) | [`/v1/realtime`](docs/realtime.md) |
 | `POST` | `/v1/responses` |
 | `GET` | `/v1/responses/{response_id}` |
 | `DELETE` | `/v1/responses/{response_id}` |
@@ -693,6 +696,8 @@ allowance, and image quota:
 
 ```console
 $ RUN_CODEX_LIVE_TESTS=1 uv run python -m pytest tests/test_live_astra_websocket.py -q -s
+# Two synthetic voice turns on macOS with say and ffmpeg
+$ RUN_CODEX_LIVE_TESTS=1 uv run python -m pytest tests/test_live_realtime.py -q -s
 $ RUN_CODEX_LIVE_TESTS=1 go test ./test/live -v -count=1 -timeout=20m
 $ RUN_CODEX_LIVE_TESTS=1 uv run python -m pytest tests/test_live_integration.py -q -s
 $ RUN_CODEX_LIVE_TESTS=1 uv run python -m pytest tests/test_live_codex_http_compatibility.py -q -s
